@@ -1,0 +1,331 @@
+// 1. Configuration
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// --------------------------------------
+// Enums (Type Safety for Statuses)
+// --------------------------------------
+
+enum Role {
+  ADMIN
+  PARENT
+  BABYSITTER
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+  CANCELLED
+  LIVE // Currently ongoing
+  COMPLETED
+}
+
+enum PaymentStatus {
+  PENDING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum SenderType {
+  USER
+  BOT
+}
+
+enum AlertStatus {
+  ACTIVE
+  RESOLVED
+}
+
+// --------------------------------------
+// 1. User & Authentication (Feature 1, 15, 18)
+// --------------------------------------
+
+model User {
+  id              Int         @id @default(autoincrement())
+  name            String?
+  email           String      @unique
+  password        String // Hashed with bcrypt
+  role            Role
+  isApproved      Boolean     @default(false) // Admin approval system
+  isVerified      Boolean     @default(false) // Email verification
+  profilePicture  String? // Feature 11: File Upload
+  phoneNumber     String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+  isBanned        Boolean     @default(false)
+  // Relations
+  parentProfile   Parent?
+  babysitter      Babysitter?
+  sentMessages    Message[]
+  reviewsGiven    Review[]    @relation("GivenReviews")
+  reviewsReceived Review[]    @relation("ReceivedReviews")
+  sosAlerts       SOSAlert[]
+  adminLogs       AdminLog[]
+}
+
+// --------------------------------------
+// 2. Parent Management (Feature 2)
+// --------------------------------------
+
+model Parent {
+  id     Int  @id @default(autoincrement())
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Profile Info
+  locationAddress String?
+  latitude        Decimal? @db.Decimal(10, 8) // GPS for proximity
+  longitude       Decimal? @db.Decimal(11, 8)
+  situation       String?  @db.Text // Personal situation description
+
+  // Preferences
+  minBudget    Decimal @default(0.0) // Budget range
+  maxBudget    Decimal @default(0.0)
+  requiredDays String? // Simple CSV like "Mon,Wed" or JSON
+
+  // Relations
+  children Child[]
+  bookings Booking[]
+}
+
+model Child {
+  id       Int    @id @default(autoincrement())
+  parentId Int
+  parent   Parent @relation(fields: [parentId], references: [id], onDelete: Cascade)
+
+  name         String
+  age          Int
+  gender       String?
+  specialNeeds String?
+
+  // Feature 2 & 4: Matching Logic
+  stubbornnessLvl Int     @default(1) // Scale 1-5
+  interests       String? // JSON or CSV
+}
+
+// --------------------------------------
+// 3. Babysitter Management (Feature 3)
+// --------------------------------------
+
+model Babysitter {
+  id     Int  @id @default(autoincrement())
+  userId Int  @unique
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Profile Info
+  bio             String? @db.Text
+  experienceYears Int     @default(0)
+  hourlyRate      Decimal @default(0.0)
+
+  // Location & Badges
+  locationAddress String?
+  latitude        Decimal? @db.Decimal(10, 8)
+  longitude       Decimal? @db.Decimal(11, 8)
+
+  // Metrics
+  averageRating Decimal @default(0.0) @db.Decimal(3, 2)
+  totalRatings  Int     @default(0)
+  badges        String?
+
+  // Relations
+  certifications Certification[]
+  availabilities Availability[]
+  bookings       Booking[]
+}
+
+model Certification {
+  id           Int        @id @default(autoincrement())
+  babysitterId Int
+  babysitter   Babysitter @relation(fields: [babysitterId], references: [id], onDelete: Cascade)
+  title        String
+  documentUrl  String // Feature 11
+  issuedBy     String?
+  issueDate    DateTime?
+}
+
+// Feature 3: Availability (Critical for Matching)
+model Availability {
+  id          Int     @id @default(autoincrement())
+  dayOfWeek   String // e.g., "MONDAY"
+  startTime   String // e.g., "09:00"
+  endTime     String // e.g., "17:00"
+  isAvailable Boolean @default(true)
+
+  // Relation fixed to match 'Babysitter' model name
+  babysitterId Int
+  babysitter   Babysitter @relation(fields: [babysitterId], references: [id], onDelete: Cascade)
+}
+
+// --------------------------------------
+// 5. Booking & 6. Live Session (Feature 5, 6, 12)
+// --------------------------------------
+
+model Booking {
+  id Int @id @default(autoincrement())
+
+  parentId     Int
+  parent       Parent     @relation(fields: [parentId], references: [id])
+  babysitterId Int
+  babysitter   Babysitter @relation(fields: [babysitterId], references: [id])
+
+  // Schedule
+  startTime DateTime
+  endTime   DateTime
+  status    BookingStatus @default(PENDING)
+
+  // Feature 12: Video Conferencing
+  meetingLink String? // YOOM/Zoom link
+
+  // Feature 6: Live Tracking
+  actualStart DateTime? // When session actually started
+  actualEnd   DateTime? // When session actually ended
+  gpsLogs     Json? // Stores array of {lat, lng, time}
+
+  // Financials
+  totalAmount Decimal @default(0.0)
+
+  // Relations
+  payment      Payment?
+  review       Review?
+  dailyReport  DailyReport?
+  conversation Conversation?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// --------------------------------------
+// 7. Messaging (Feature 7, 16)
+// --------------------------------------
+
+model Conversation {
+  id        Int      @id @default(autoincrement())
+  bookingId Int?     @unique // Optional: Chat can exist before booking
+  booking   Booking? @relation(fields: [bookingId], references: [id])
+
+  // Users involved can be fetched via Booking or separate linking table if needed
+  // For simplicity, linked to booking logic mostly
+
+  messages  Message[]
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+}
+
+model Message {
+  id             Int          @id @default(autoincrement())
+  conversationId Int
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+
+  senderId Int
+  sender   User @relation(fields: [senderId], references: [id])
+
+  content String     @db.Text
+  isRead  Boolean    @default(false)
+  type    SenderType @default(USER) // For Chatbot responses
+
+  createdAt DateTime @default(now())
+}
+
+// --------------------------------------
+// 8. Reviews & Ratings (Feature 8)
+// --------------------------------------
+
+model Review {
+  id        Int     @id @default(autoincrement())
+  bookingId Int     @unique
+  booking   Booking @relation(fields: [bookingId], references: [id])
+
+  reviewerId Int
+  reviewer   User @relation("GivenReviews", fields: [reviewerId], references: [id])
+
+  revieweeId Int
+  reviewee   User @relation("ReceivedReviews", fields: [revieweeId], references: [id])
+
+  rating  Int // Overall 1-5
+  comment String? @db.Text
+
+  // Detailed Ratings (Feature 8)
+  punctuality     Int? // 1-5
+  professionalism Int? // 1-5
+  communication   Int? // 1-5
+
+  createdAt DateTime @default(now())
+}
+
+// --------------------------------------
+// 9. Payment System (Feature 9)
+// --------------------------------------
+
+model Payment {
+  id        Int     @id @default(autoincrement())
+  bookingId Int     @unique
+  booking   Booking @relation(fields: [bookingId], references: [id])
+
+  transactionId String        @unique
+  amount        Decimal
+  currency      String        @default("BDT")
+  status        PaymentStatus @default(PENDING)
+  method        String? // "Stripe", "Bkash", "Cash"
+
+  paymentDate DateTime @default(now())
+}
+
+// --------------------------------------
+// 13. Activity & Reporting (Feature 13)
+// --------------------------------------
+
+model DailyReport {
+  id        Int     @id @default(autoincrement())
+  bookingId Int     @unique
+  booking   Booking @relation(fields: [bookingId], references: [id])
+
+  notes      String? @db.Text
+  moodRating Int? // Child's mood 1-5
+
+  activities ActivityLog[]
+  createdAt  DateTime      @default(now())
+}
+
+model ActivityLog {
+  id       Int         @id @default(autoincrement())
+  reportId Int
+  report   DailyReport @relation(fields: [reportId], references: [id])
+
+  type        String // "Meal", "Nap", "Play", "Diaper"
+  description String?
+  photoUrl    String? // Feature 11: Photo evidence
+  timestamp   DateTime @default(now())
+}
+
+// --------------------------------------
+// 14. Emergency & Admin (Feature 14, 15)
+// --------------------------------------
+
+model SOSAlert {
+  id     Int  @id @default(autoincrement())
+  userId Int
+  user   User @relation(fields: [userId], references: [id])
+
+  latitude  Decimal     @db.Decimal(10, 8)
+  longitude Decimal     @db.Decimal(11, 8)
+  status    AlertStatus @default(ACTIVE)
+
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+}
+
+model AdminLog {
+  id        Int      @id @default(autoincrement())
+  adminId   Int
+  admin     User     @relation(fields: [adminId], references: [id])
+  action    String // "Approved User 5", "Resolved SOS"
+  timestamp DateTime @default(now())
+}
